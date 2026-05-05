@@ -1,0 +1,70 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&family=Outfit:wght@300;400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-bg:      #0F1117;
+  --color-surface: #1C1F26;
+  --color-border:  #2A2D35;
+  --color-accent:  #C41E3A;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    font-family: 'Outfit', system-ui, sans-serif;
+    background-color: var(--color-bg);
+    color: white;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Scrollbar styling */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--color-bg);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-border);
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3A3D45;
+  }
+}
+
+@layer components {
+  .card {
+    @apply bg-surface border border-border rounded-xl p-5;
+  }
+
+  .section-title {
+    @apply text-sm font-semibold text-gray-300 uppercase tracking-wider;
+  }
+}
+
+/* Tailwind doesn't know our CSS vars — add utility aliases */
+@layer utilities {
+  .bg-bg      { background-color: var(--color-bg); }
+  .bg-surface { background-color: var(--color-surface); }
+  .border-border { border-color: var(--color-border); }
+  .text-accent   { color: var(--color-accent); }
+  .bg-accent     { background-color: var(--color-accent); }
+  .border-accent { border-color: var(--color-accent); }
+  .bg-accent\/40 { background-color: color-mix(in srgb, var(--color-accent) 40%, transparent); }
+  .bg-accent\/80 { background-color: color-mix(in srgb, var(--color-accent) 80%, transparent); }
+  .accent-accent { accent-color: var(--color-accent); }
+  .text-accent\/80 { color: color-mix(in srgb, var(--color-accent) 80%, transparent); }
+}

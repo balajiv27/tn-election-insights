@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(pip install *)",
+      "Bash(where python *)",
+      "Bash(python -m pip show httpx)",
+      "Bash(C:\\\\Users\\\\Balaji\\\\AppData\\\\Local\\\\Programs\\\\Python\\\\Python310\\\\python.exe -m pip show httpx)",
+      "Bash(C:\\\\Users\\\\Balaji\\\\AppData\\\\Local\\\\Programs\\\\Python\\\\Python310\\\\python.exe -c \"import httpx; print\\('httpx OK', httpx.__version__\\)\")",
+      "PowerShell(python --version)",
+      "PowerShell(python -m pip show httpx 2>&1)",
+      "PowerShell(python -c \"import httpx; print\\('httpx OK', httpx.__version__\\)\")",
+      "PowerShell(Get-Command python)",
+      "PowerShell(& \"C:\\\\Users\\\\Balaji\\\\AppData\\\\Local\\\\Programs\\\\Python\\\\Python310\\\\python.exe\" -c \"import httpx; print\\('httpx', httpx.__version__\\)\")",
+      "WebFetch(domain:en.wikipedia.org)",
+      "WebSearch",
+      "WebFetch(domain:www.myneta.info)",
+      "WebFetch(domain:www.tnelections.live)",
+      "WebFetch(domain:zeenews.india.com)"
+    ]
+  }
+}
