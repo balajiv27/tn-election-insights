@@ -16,7 +16,10 @@
       "WebSearch",
       "WebFetch(domain:www.myneta.info)",
       "WebFetch(domain:www.tnelections.live)",
-      "WebFetch(domain:zeenews.india.com)"
+      "WebFetch(domain:zeenews.india.com)",
+      "Bash(npx vite *)",
+      "Bash(python -m py_compile scraper.py)",
+      "Bash(python -m py_compile main.py)"
     ]
   }
 }

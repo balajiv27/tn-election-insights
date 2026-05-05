@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
@@ -37,8 +38,15 @@ PARTY_NAME_MAP: dict[str, str] = {
 
 PARTY_FULL_NAMES = {v: k for k, v in PARTY_NAME_MAP.items()}
 
+# Alliance membership for insight computation
+ALLIANCE_MAP: dict[str, str] = {
+    "TVK": "TVK",
+    "DMK": "DMK+", "INC": "DMK+", "VCK": "DMK+",
+    "CPI": "DMK+", "CPI(M)": "DMK+", "IUML": "DMK+", "DMDK": "DMK+",
+    "ADMK": "ADMK+", "BJP": "ADMK+", "PMK": "ADMK+", "AMMKMNKZ": "ADMK+",
+}
+
 # Constituency name (ECI uppercase) → administrative district
-# Source: Wikipedia 2026 Tamil Nadu Legislative Assembly election
 CONSTITUENCY_DISTRICT: dict[str, str] = {
     # Tiruvallur
     "GUMMIDIPOONDI": "Tiruvallur", "PONNERI": "Tiruvallur", "TIRUTTANI": "Tiruvallur",
@@ -197,19 +205,14 @@ CONSTITUENCY_DISTRICT: dict[str, str] = {
     "VRIDDHACHALAM": "Cuddalore",
 }
 
-# Constituency page td text has " i Party Wise State Trends…" appended
 _PARTY_SUFFIX = re.compile(r"\s*i\s*Party\s*Wise.*", re.DOTALL)
 
 
 def normalize_party(raw: str) -> str:
-    """Map raw party text (full name or abbreviation) to uppercase abbreviation."""
     raw = raw.strip()
-    # Strip the embedded "i Party Wise State Trends…" tooltip junk
     raw = _PARTY_SUFFIX.sub("", raw).strip()
-    # Direct lookup in full→abbr map
     if raw in PARTY_NAME_MAP:
         return PARTY_NAME_MAP[raw]
-    # Already an abbreviation?
     for abbr in PARTY_FULL_NAMES:
         if raw.upper() == abbr.upper():
             return abbr
@@ -217,18 +220,27 @@ def normalize_party(raw: str) -> str:
 
 
 def party_from_page_cell(raw: str) -> str:
-    """Party-page rows: 'Full Name - ABBR' → 'ABBR'."""
     if " - " in raw:
         return raw.rsplit(" - ", 1)[-1].strip()
     return normalize_party(raw)
 
 
-def parse_round(round_str: str) -> tuple[int, int]:
-    """'3/31' → (3, 31); empty/bad → (0, 0)."""
-    if not round_str:
-        return 0, 0
-    m = re.match(r"(\d+)\s*/\s*(\d+)", round_str.strip())
-    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+def get_alliance(party: str) -> str:
+    return ALLIANCE_MAP.get(party, "Others")
+
+
+def get_margin_band(margin: int | None) -> str:
+    if margin is None:
+        return "unknown"
+    if margin < 1000:
+        return "razor"
+    if margin < 5000:
+        return "tight"
+    if margin < 15000:
+        return "moderate"
+    if margin < 30000:
+        return "comfortable"
+    return "landslide"
 
 
 async def fetch_page(session: AsyncSession, url: str) -> str:
@@ -247,7 +259,7 @@ async def scrape_party_totals(session: AsyncSession) -> dict[str, dict]:
     if not table:
         return totals
 
-    for row in table.find_all("tr")[1:]:  # skip header
+    for row in table.find_all("tr")[1:]:
         cols = [td.get_text(strip=True) for td in row.find_all(["td", "th"])]
         if len(cols) < 4:
             continue
@@ -267,121 +279,148 @@ async def scrape_party_totals(session: AsyncSession) -> dict[str, dict]:
     return totals
 
 
-def parse_constituency_page(html: str) -> tuple[list[dict], int]:
-    """Returns (constituency_list, status_known_count)."""
+def parse_constituency_page(html: str) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
-
-    # "Status Known For X out of 234"
-    sk_match = re.search(
-        r"Status Known For\s+(\d+)\s+out of\s+(\d+)", soup.get_text(), re.I
-    )
-    status_known = int(sk_match.group(1)) if sk_match else 0
-
-    # Main data table is always the first/largest table
     main_table = soup.find("table")
     if not main_table:
-        return [], status_known
+        return []
 
     tbody = main_table.find("tbody") or main_table
     constituencies: list[dict] = []
 
     for row in tbody.find_all("tr"):
-        # Only keep rows whose DIRECT <td> children count is exactly 9.
-        # Nested party-trend popup rows have 2-3 direct tds.
         direct_tds = row.find_all("td", recursive=False)
-        if len(direct_tds) != 9:
+        # Accept 7 columns (declared: no round/status) or 9 columns (counting: with round+status)
+        if len(direct_tds) < 7:
             continue
 
         cols = [td.get_text(" ", strip=True) for td in direct_tds]
-        (
-            name,
-            const_no_raw,
-            leading_candidate,
-            leading_party_raw,
-            trailing_candidate,
-            trailing_party_raw,
-            margin_raw,
-            round_raw,
-            status,
-        ) = cols
+        name           = cols[0]
+        const_no_raw   = cols[1]
+        winner_candidate = cols[2]
+        winner_party_raw = cols[3]
+        runner_candidate = cols[4]
+        runner_party_raw = cols[5]
+        margin_raw     = cols[6]
+        # cols[7] = round (optional), cols[8] = status (optional)
 
         try:
             const_no = int(const_no_raw) if const_no_raw.isdigit() else 0
         except ValueError:
             const_no = 0
 
+        # Skip rows that look like headers/footers (name is empty or const_no is 0 with no margin)
+        if not name or (const_no == 0 and not margin_raw):
+            continue
+
         try:
             margin = int(margin_raw.replace(",", "")) if margin_raw else None
         except ValueError:
             margin = None
 
-        leading_party = normalize_party(leading_party_raw)
-        trailing_party = normalize_party(trailing_party_raw)
-
-        declared = "declared" in status.lower()
-
-        if declared:
-            current_round, total_rounds = 1, 1
-        else:
-            current_round, total_rounds = parse_round(round_raw)
-
-        round_progress_pct = (
-            round(current_round / total_rounds * 100, 1) if total_rounds > 0 else 0.0
-        )
-
-        is_close_contest = (
-            margin is not None and margin < 5000 and not declared
-        )
+        winner_party = normalize_party(winner_party_raw)
+        runner_party = normalize_party(runner_party_raw)
 
         constituencies.append(
             {
                 "name": name,
                 "const_no": const_no,
                 "district": CONSTITUENCY_DISTRICT.get(name, "Other"),
-                "leading_candidate": leading_candidate,
-                "leading_party": leading_party,
-                "trailing_candidate": trailing_candidate,
-                "trailing_party": trailing_party,
+                "winner_candidate": winner_candidate,
+                "winner_party": winner_party,
+                "runner_candidate": runner_candidate,
+                "runner_party": runner_party,
                 "margin": margin,
-                "current_round": current_round,
-                "total_rounds": total_rounds,
-                "round_progress_pct": round_progress_pct,
-                "status": status if status else "Result in Progress",
-                "is_close_contest": is_close_contest,
             }
         )
 
-    return constituencies, status_known
+    return constituencies
 
 
-async def scrape_all_constituencies(
-    session: AsyncSession,
-) -> tuple[list[dict], int]:
+async def scrape_all_constituencies(session: AsyncSession) -> list[dict]:
     urls = [f"{BASE_URL}/statewiseS22{i}.htm" for i in range(1, 13)]
     pages = await asyncio.gather(*[fetch_page(session, url) for url in urls])
 
     all_constituencies: list[dict] = []
-    max_status_known = 0
-
     for html in pages:
-        page_consts, status_known = parse_constituency_page(html)
-        all_constituencies.extend(page_consts)
-        if status_known > max_status_known:
-            max_status_known = status_known
+        all_constituencies.extend(parse_constituency_page(html))
 
-    return all_constituencies, max_status_known
+    return all_constituencies
 
 
-def compute_counting_progress(constituencies: list[dict]) -> float:
-    total_current = sum(c["current_round"] for c in constituencies)
-    total_rounds = sum(c["total_rounds"] for c in constituencies)
-    return round(total_current / total_rounds * 100, 1) if total_rounds > 0 else 0.0
+async def scrape_constituency_detail(
+    session: AsyncSession,
+    const_no: int,
+    semaphore: asyncio.Semaphore,
+) -> list[dict]:
+    """Fetch per-constituency result page; returns candidates sorted by votes desc."""
+    url = f"{BASE_URL}/ConstituencywiseS22{const_no:03d}.htm"
+    async with semaphore:
+        try:
+            html = await fetch_page(session, url)
+        except Exception:
+            return []
+
+    soup = BeautifulSoup(html, "lxml")
+    table = soup.find("table")
+    if not table:
+        return []
+
+    candidates: list[dict] = []
+    for row in table.find_all("tr")[1:]:
+        cols = [td.get_text(strip=True) for td in row.find_all(["td", "th"])]
+        if len(cols) < 4:
+            continue
+        try:
+            candidate = cols[1]
+            party_raw = cols[2]
+            # Skip header/footer rows
+            if not candidate or candidate.lower() in ("candidate", "s.no", "total", ""):
+                continue
+
+            # Find total votes robustly:
+            # ECI pages use one of these layouts:
+            #   5-col: S.No | Candidate | Party | Total Votes | Status
+            #   6-col: S.No | Candidate | Party | EVM Votes | Total Votes | Status
+            #   7-col: S.No | Candidate | Party | EVM Votes | Postal Votes | Total Votes | Status
+            # Strategy: scan from col 3 rightward, take the LAST column that parses as a
+            # positive integer ≥ 100 (Status/rank columns are strings or small numbers).
+            votes = None
+            for ci in range(len(cols) - 1, 2, -1):  # scan right-to-left, skip cols 0-2
+                raw = cols[ci].replace(",", "").replace(" ", "")
+                try:
+                    v = int(raw)
+                    if v >= 100:  # real vote counts are ≥ 100; S.No / rank are < 100
+                        votes = v
+                        break
+                except ValueError:
+                    continue  # strings like "Won", "Lost" — skip
+
+            if votes is None:
+                continue
+
+            party = normalize_party(party_raw)
+            if candidate:
+                candidates.append({"candidate": candidate, "party": party, "votes": votes})
+        except (ValueError, IndexError):
+            continue
+
+    candidates.sort(key=lambda x: x["votes"], reverse=True)
+    return candidates
+
+
+async def scrape_all_constituency_details(
+    session: AsyncSession,
+    const_nos: list[int],
+) -> dict[int, list[dict]]:
+    semaphore = asyncio.Semaphore(20)
+    tasks = [scrape_constituency_detail(session, cn, semaphore) for cn in const_nos]
+    results = await asyncio.gather(*tasks)
+    return {cn: cands for cn, cands in zip(const_nos, results)}
 
 
 async def scrape_vote_counts(session: AsyncSession) -> dict[str, int]:
-    """Scrape all partywiseleadresult-* and partywisewinresult-* pages.
-    Returns constituency_name → winner_total_votes.
-    """
+    """Fallback: scrape partywisewinresult-* pages for winner vote totals by constituency name."""
     party_html = await fetch_page(session, f"{BASE_URL}/partywiseresult-S22.htm")
     soup = BeautifulSoup(party_html, "lxml")
 
@@ -407,7 +446,6 @@ async def scrape_vote_counts(session: AsyncSession) -> dict[str, int]:
             continue
         for row in tbl.find_all("tr")[1:]:
             cols = [td.get_text(strip=True) for td in row.find_all(["td", "th"])]
-            # columns: S.No | Constituency(num) | Candidate | Total Votes | Margin | Status
             if len(cols) < 4:
                 continue
             const_raw = cols[1]
@@ -415,7 +453,6 @@ async def scrape_vote_counts(session: AsyncSession) -> dict[str, int]:
             const_name = re.sub(r"\s*\(\d+\)\s*$", "", const_raw).strip()
             try:
                 votes = int(votes_raw.replace(",", ""))
-                # Keep the highest value seen (declared wins override in-progress leads)
                 if const_name not in vote_counts or votes > vote_counts[const_name]:
                     vote_counts[const_name] = votes
             except ValueError:
@@ -424,31 +461,198 @@ async def scrape_vote_counts(session: AsyncSession) -> dict[str, int]:
     return vote_counts
 
 
+def compute_insights(constituencies: list[dict]) -> dict[str, Any]:
+    main_alliances = {"DMK+", "ADMK+", "TVK"}
+
+    # Group by margin band
+    margin_bands: dict[str, list[int]] = defaultdict(list)
+    for c in constituencies:
+        margin_bands[c["margin_band"]].append(c["const_no"])
+
+    three_corner_seats = [c["const_no"] for c in constituencies if c["contest_type"] == "three_corner"]
+
+    # Per-district seat counts
+    district_totals: dict[str, int] = defaultdict(int)
+    district_wins: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for c in constituencies:
+        district_totals[c["district"]] += 1
+        district_wins[c["district"]][c["alliance"]] += 1
+
+    # Alliance performance
+    alliance_perf: dict[str, Any] = {}
+    for alliance_key in ["DMK+", "ADMK+", "TVK"]:
+        won_consts = [c for c in constituencies if c["alliance"] == alliance_key]
+
+        close_losses = [
+            c["const_no"] for c in constituencies
+            if c["alliance"] != alliance_key
+            and get_alliance(c.get("runner_party", "")) == alliance_key
+            and c["margin"] is not None and c["margin"] < 5000
+        ]
+
+        dominated = [
+            d for d, totals in district_totals.items()
+            if district_wins[d].get(alliance_key, 0) / totals >= 0.6
+        ]
+
+        margins = [c["margin"] for c in won_consts if c["margin"] is not None]
+        vote_shares = [c["winner_vote_share"] for c in won_consts if c.get("winner_vote_share")]
+
+        perf: dict[str, Any] = {
+            "seats_won": len(won_consts),
+            "avg_margin": round(sum(margins) / len(margins), 1) if margins else 0,
+            "avg_vote_share": round(sum(vote_shares) / len(vote_shares), 2) if vote_shares else 0,
+            "razor_wins": sum(1 for c in won_consts if c["margin_band"] == "razor"),
+            "close_losses": len(close_losses),
+            "close_loss_seats": close_losses,
+            "strongholds": [c["const_no"] for c in won_consts if c["margin"] and c["margin"] > 20000],
+            "districts_dominated": dominated,
+        }
+
+        if alliance_key == "TVK":
+            perf["runner_up_count"] = sum(
+                1 for c in constituencies
+                if c["alliance"] != "TVK" and get_alliance(c.get("runner_party", "")) == "TVK"
+            )
+            perf["third_place_count"] = sum(
+                1 for c in constituencies
+                if c.get("third_party") and get_alliance(c["third_party"]) == "TVK"
+                and c["alliance"] != "TVK"
+                and get_alliance(c.get("runner_party", "")) != "TVK"
+            )
+
+        alliance_perf[alliance_key] = perf
+
+    # Leaderboard
+    declared = [c for c in constituencies if c["margin"] is not None]
+    by_votes = [c for c in declared if c.get("winner_votes")]
+
+    biggest_win = max(declared, key=lambda c: c["margin"] or 0, default=None)
+    narrowest_win = min(declared, key=lambda c: c["margin"] if c["margin"] is not None else 999999, default=None)
+    highest_vote_getter = max(by_votes, key=lambda c: c["winner_votes"] or 0, default=None)
+
+    potential_flips = [
+        c["const_no"] for c in constituencies
+        if c.get("runner_votes") and c.get("third_votes") and c.get("winner_votes")
+        and c["runner_votes"] + c["third_votes"] > c["winner_votes"]
+    ]
+
+    return {
+        "margin_bands": dict(margin_bands),
+        "three_corner_seats": three_corner_seats,
+        "alliance_performance": alliance_perf,
+        "leaderboard": {
+            "biggest_win": {
+                "const_no": biggest_win["const_no"], "name": biggest_win["name"],
+                "margin": biggest_win["margin"],
+                "winner_candidate": biggest_win["winner_candidate"],
+                "winner_party": biggest_win["winner_party"],
+            } if biggest_win else None,
+            "narrowest_win": {
+                "const_no": narrowest_win["const_no"], "name": narrowest_win["name"],
+                "margin": narrowest_win["margin"],
+                "winner_candidate": narrowest_win["winner_candidate"],
+                "winner_party": narrowest_win["winner_party"],
+            } if narrowest_win else None,
+            "highest_vote_getter": {
+                "const_no": highest_vote_getter["const_no"],
+                "name": highest_vote_getter["name"],
+                "candidate": highest_vote_getter["winner_candidate"],
+                "votes": highest_vote_getter["winner_votes"],
+                "party": highest_vote_getter["winner_party"],
+            } if highest_vote_getter else None,
+            "potential_flips": potential_flips,
+        },
+    }
+
+
 async def scrape_results() -> dict[str, Any]:
     async with AsyncSession(impersonate=IMPERSONATE) as session:
-        party_totals, (constituencies, status_known), vote_counts = await asyncio.gather(
+        party_totals, constituencies, vote_counts = await asyncio.gather(
             scrape_party_totals(session),
             scrape_all_constituencies(session),
             scrape_vote_counts(session),
         )
 
-    counting_progress = compute_counting_progress(constituencies)
+        # Fetch all-candidate detail pages for 3rd-place data
+        const_nos = [c["const_no"] for c in constituencies if c["const_no"] > 0]
+        detail_map = await scrape_all_constituency_details(session, const_nos)
 
-    # Merge vote counts into constituencies
+    main_alliances = {"DMK+", "ADMK+", "TVK"}
+
+    # Merge vote data into constituencies
     for c in constituencies:
-        winner_votes = vote_counts.get(c["name"])
-        c["winner_votes"] = winner_votes
-        c["runner_votes"] = (
-            (winner_votes - c["margin"])
-            if winner_votes is not None and c["margin"] is not None
-            else None
-        )
+        detail_candidates = detail_map.get(c["const_no"], [])
+
+        if len(detail_candidates) >= 1:
+            c["winner_votes"] = detail_candidates[0]["votes"]
+            # Override winner_party if detail page data available and consistent
+        else:
+            # Fallback to vote_counts map
+            c["winner_votes"] = vote_counts.get(c["name"])
+
+        if len(detail_candidates) >= 2:
+            c["runner_votes"] = detail_candidates[1]["votes"]
+        elif c["winner_votes"] is not None and c["margin"] is not None:
+            c["runner_votes"] = c["winner_votes"] - c["margin"]
+        else:
+            c["runner_votes"] = None
+
+        if len(detail_candidates) >= 3:
+            c["third_candidate"] = detail_candidates[2]["candidate"]
+            c["third_party"] = detail_candidates[2]["party"]
+            c["third_votes"] = detail_candidates[2]["votes"]
+        else:
+            c["third_candidate"] = None
+            c["third_party"] = None
+            c["third_votes"] = None
+
+        # Total votes cast — only trust the sum when we have enough candidates.
+        # TN constituencies typically field 10-20 candidates; if we only scraped 1-2,
+        # the detail page parse likely failed and winner_vote_share would be ~50%.
+        if len(detail_candidates) >= 5:
+            c["total_votes_cast"] = sum(cand["votes"] for cand in detail_candidates)
+        else:
+            c["total_votes_cast"] = None
+
+        # Vote share and margin metrics
+        total = c["total_votes_cast"]
+        winner_v = c["winner_votes"]
+        c["winner_vote_share"] = round(winner_v / total * 100, 2) if total and winner_v else None
+        c["margin_pct"] = round(c["margin"] / total * 100, 2) if total and c["margin"] else None
+        c["margin_band"] = get_margin_band(c["margin"])
+        c["alliance"] = get_alliance(c["winner_party"])
+
+        # Contest type classification
+        if detail_candidates and len(detail_candidates) >= 3 and total:
+            top3_alliances = {get_alliance(detail_candidates[i]["party"]) for i in range(3)}
+            third_share = detail_candidates[2]["votes"] / total * 100
+            if main_alliances <= top3_alliances and third_share >= 15:
+                c["contest_type"] = "three_corner"
+            elif c["margin"] and c["margin"] > 50000:
+                c["contest_type"] = "walkover"
+            elif c["margin"] and c["margin"] > 20000:
+                c["contest_type"] = "landslide"
+            else:
+                c["contest_type"] = "bilateral"
+        else:
+            # Infer from available data
+            if c["margin"] and c["margin"] > 50000:
+                c["contest_type"] = "walkover"
+            elif c["margin"] and c["margin"] > 20000:
+                c["contest_type"] = "landslide"
+            else:
+                c["contest_type"] = "bilateral"
+
+        # All detail candidates for frontend use
+        c["all_candidates"] = detail_candidates[:8]  # cap at 8 for response size
+
+    insights = compute_insights(constituencies)
 
     return {
         "last_updated": datetime.now(timezone.utc).isoformat(),
         "party_totals": party_totals,
         "constituencies": constituencies,
-        "counting_progress_pct": counting_progress,
-        "status_known_count": status_known,
         "total_constituencies": len(constituencies),
+        "insights": insights,
     }

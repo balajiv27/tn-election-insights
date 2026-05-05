@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export default function RefreshButton({ onRefresh, loading, countdown, lastUpdated, error }) {
+export default function RefreshButton({ onRefresh, loading, lastUpdated, error }) {
   const [secondsAgo, setSecondsAgo] = useState(0);
 
   useEffect(() => {
@@ -14,7 +14,8 @@ export default function RefreshButton({ onRefresh, loading, countdown, lastUpdat
 
   const formatAgo = (s) => {
     if (s < 60) return `${s}s ago`;
-    return `${Math.floor(s / 60)}m ${s % 60}s ago`;
+    const m = Math.floor(s / 60);
+    return `${m}m ${s % 60}s ago`;
   };
 
   return (
@@ -27,14 +28,11 @@ export default function RefreshButton({ onRefresh, loading, countdown, lastUpdat
       <div className="flex items-center gap-3">
         {lastUpdated && !loading && (
           <span className="text-xs text-gray-500 font-mono">
-            Refreshed {formatAgo(secondsAgo)}
+            Data fetched {formatAgo(secondsAgo)}
           </span>
         )}
-        <span className="text-xs text-gray-600 font-mono">
-          Next in {countdown}s
-        </span>
         <button
-          onClick={onRefresh}
+          onClick={() => onRefresh(true)}
           disabled={loading}
           className="flex items-center gap-2 px-4 py-2 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent/80 active:scale-95 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
         >
@@ -51,7 +49,7 @@ export default function RefreshButton({ onRefresh, loading, countdown, lastUpdat
               d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
             />
           </svg>
-          {loading ? "Refreshing…" : "Refresh Data"}
+          {loading ? "Fetching…" : "Re-fetch Data"}
         </button>
       </div>
     </div>

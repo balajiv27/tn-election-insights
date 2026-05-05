@@ -1,32 +1,28 @@
+import { useState } from "react";
 import { useElectionData } from "./hooks/useElectionData";
+import ResultsBanner from "./components/ResultsBanner";
+import MarginSpectrum from "./components/MarginSpectrum";
+import ThreeCornerAnalysis from "./components/ThreeCornerAnalysis";
+import PartyPerformanceCards from "./components/PartyPerformanceCards";
+import RazorEdgeSeats from "./components/RazorEdgeSeats";
+import DistrictDominance from "./components/DistrictDominance";
 import PartyBar from "./components/PartyBar";
 import AllianceBreakup from "./components/AllianceBreakup";
-import AllianceVictoryCards from "./components/AllianceVictoryCards";
-import CloseContests from "./components/CloseContests";
-import CountingProgress from "./components/CountingProgress";
-import ConstituencyTable from "./components/ConstituencyTable";
+import Leaderboard from "./components/Leaderboard";
+import VoteShareDistribution from "./components/VoteShareDistribution";
 import DistrictWise from "./components/DistrictWise";
+import ConstituencyTable from "./components/ConstituencyTable";
 import RefreshButton from "./components/RefreshButton";
 
-function StatCard({ label, value, sub, accent }) {
-  return (
-    <div className="card flex flex-col gap-1">
-      <span className="text-xs text-gray-500 uppercase tracking-wider font-medium">{label}</span>
-      <span
-        className={`text-4xl font-mono font-bold ${accent ? "text-accent" : "text-white"}`}
-      >
-        {value}
-      </span>
-      {sub && <span className="text-xs text-gray-500">{sub}</span>}
-    </div>
-  );
-}
-
 export default function App() {
-  const { data, loading, error, refresh, countdown } = useElectionData();
+  const { data, loading, error, refresh } = useElectionData();
+  const [bandFilter, setBandFilter] = useState(null);
+  const constituencies = data?.constituencies ?? [];
 
-  const closeContestCount = data?.constituencies?.filter((c) => c.is_close_contest).length ?? 0;
-  const closeContests = data?.constituencies?.filter((c) => c.is_close_contest) ?? [];
+  // When MarginSpectrum emits a band click, filter the table below
+  const filteredConstituencies = bandFilter
+    ? constituencies.filter((c) => c.margin_band === bandFilter)
+    : constituencies;
 
   return (
     <div className="min-h-screen bg-bg text-white relative overflow-x-hidden">
@@ -42,19 +38,21 @@ export default function App() {
 
       <div className="relative max-w-[1440px] mx-auto px-6 py-6">
         {/* Header */}
-        <header className="flex items-start justify-between mb-8 flex-wrap gap-4">
+        <header className="flex items-start justify-between mb-6 flex-wrap gap-4">
           <div>
             <h1 className="text-2xl font-bold text-white tracking-tight">
               Tamil Nadu Elections 2026
-              <span className="ml-2 text-accent">— Live Results</span>
+              <span className="ml-2 text-emerald-400">— Final Results</span>
             </h1>
             {data?.last_updated && (
               <p className="text-xs text-gray-500 mt-1 font-mono">
                 Data as of:{" "}
-                {new Date(data.last_updated).toLocaleTimeString("en-IN", {
+                {new Date(data.last_updated).toLocaleString("en-IN", {
+                  day: "2-digit",
+                  month: "short",
+                  year: "numeric",
                   hour: "2-digit",
                   minute: "2-digit",
-                  second: "2-digit",
                 })}
               </p>
             )}
@@ -62,64 +60,82 @@ export default function App() {
           <RefreshButton
             onRefresh={refresh}
             loading={loading}
-            countdown={countdown}
             lastUpdated={data?.last_updated}
             error={error}
           />
         </header>
 
-        {/* Alliance victory cards — top of page */}
-        <div className="mb-6">
-          <AllianceVictoryCards partyTotals={data?.party_totals} />
-        </div>
+        {/* 1. Final results hero */}
+        <ResultsBanner partyTotals={data?.party_totals} />
 
-        {/* Stat cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <StatCard
-            label="Results Known"
-            value={data?.status_known_count ?? "—"}
-            sub={`out of ${data?.total_constituencies ?? 234} constituencies`}
-          />
-          <StatCard
-            label="Counting Progress"
-            value={data ? `${data.counting_progress_pct.toFixed(1)}%` : "—"}
-            sub="Rounds completed across all seats"
-            accent
-          />
-          <StatCard
-            label="Close Contests"
-            value={closeContestCount}
-            sub="Within 5,000 votes, still counting"
+        {/* 2. Margin spectrum — all 234 seats */}
+        <div className="mb-6">
+          <MarginSpectrum
+            constituencies={constituencies}
+            onBandFilter={(band) => setBandFilter(band)}
           />
         </div>
 
-        {/* Party tally bar */}
+        {/* 3. Three-corner contest analysis */}
         <div className="mb-6">
+          <ThreeCornerAnalysis constituencies={constituencies} insights={data?.insights} />
+        </div>
+
+        {/* 4. Alliance performance report cards */}
+        <div className="mb-6">
+          <PartyPerformanceCards constituencies={constituencies} insights={data?.insights} />
+        </div>
+
+        {/* 5. Razor-edge seats */}
+        <div className="mb-6">
+          <RazorEdgeSeats constituencies={constituencies} insights={data?.insights} />
+        </div>
+
+        {/* 6. District dominance stacked bar */}
+        <div className="mb-6">
+          <DistrictDominance constituencies={constituencies} />
+        </div>
+
+        {/* 7. Party & alliance tally (classic views, simplified) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
           <PartyBar partyTotals={data?.party_totals} />
-        </div>
-
-        {/* Alliance breakup */}
-        <div className="mb-6">
           <AllianceBreakup partyTotals={data?.party_totals} />
         </div>
 
-        {/* Two-column: close contests + counting gauge */}
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-6 mb-6">
-          <CloseContests constituencies={closeContests} />
-          <CountingProgress
-            countingProgressPct={data?.counting_progress_pct}
-            partyTotals={data?.party_totals ?? {}}
-            constituencies={data?.constituencies ?? []}
-          />
-        </div>
-
-        {/* District-wise accordion */}
+        {/* 8. Leaderboard */}
         <div className="mb-6">
-          <DistrictWise constituencies={data?.constituencies ?? []} />
+          <Leaderboard constituencies={constituencies} insights={data?.insights} />
         </div>
 
-        {/* Full table */}
-        <ConstituencyTable constituencies={data?.constituencies ?? []} />
+        {/* 9. Vote share distribution */}
+        <div className="mb-6">
+          <VoteShareDistribution constituencies={constituencies} />
+        </div>
+
+        {/* 10. District-wise accordion (detailed view) */}
+        <div className="mb-6">
+          <DistrictWise constituencies={constituencies} />
+        </div>
+
+        {/* 11. Full constituency table */}
+        <ConstituencyTable
+          constituencies={bandFilter ? filteredConstituencies : constituencies}
+        />
+
+        {/* Band filter notice */}
+        {bandFilter && (
+          <div className="mt-4 flex items-center gap-3 text-sm text-gray-400">
+            <span className="text-gray-500">Table filtered to:</span>
+            <span className="text-white font-mono capitalize">{bandFilter}</span>
+            <span className="text-gray-600">margin band</span>
+            <button
+              onClick={() => setBandFilter(null)}
+              className="text-accent text-xs underline underline-offset-2 ml-2"
+            >
+              clear filter
+            </button>
+          </div>
+        )}
 
         {/* Loading overlay */}
         {loading && !data && (
@@ -130,21 +146,10 @@ export default function App() {
                 fill="none"
                 viewBox="0 0 24 24"
               >
-                <circle
-                  className="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="4"
-                />
-                <path
-                  className="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                />
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
               </svg>
-              <p className="text-gray-300 text-sm">Loading live results…</p>
+              <p className="text-gray-300 text-sm">Loading results…</p>
             </div>
           </div>
         )}
